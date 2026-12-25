@@ -1,0 +1,8 @@
+Name,Ip,User,Nix,Skip
+hypervisor,192.0.2.10,root,0,
+soc-node,192.0.2.11,admin,0,
+dns-node,192.0.2.12,admin,1,
+automation,192.0.2.13,root,1,
+siem,192.0.2.14,admin,0,Wazuh stack is upgraded by hand
+router,192.0.2.1,root,0,OpenWrt: upgrade by hand
+dc01,192.0.2.20,Administrator,0,Windows: not covered

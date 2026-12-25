@@ -3,7 +3,8 @@
 #  Author:  Daniel J. Benoit (github.com/PantheonOfTech)
 #  License: MIT - see LICENSE in the repo root
 #  Slot: CurrentUserAllHosts  (console + ISE + VS Code)
-#  Last Modified: 10/12/2026
+#  Last Modified: 12/24/2026
+#  v7 - fieldip/dhcpip/homeip/ipgui (wired IPv4 switching), profdir, home, ISE fallback for editprofile
 #  v6 - Doras (time-boxed CFA pass), Glas log outside Documents, cheat warns on module load failure
 #  Keep this file pure ASCII: Windows PowerShell 5.1 misreads UTF-8 without BOM.
 # ================================================================#>
@@ -44,6 +45,10 @@ $PSDefaultParameterValues['Read-GlasSecret:LogPath'] = Join-Path $env:LOCALAPPDA
 
 # Where snapshots from Invoke-FieldSnapshot land
 $global:PSP_Snapshots = Join-Path $global:PSP_Desktop 'Snapshots'
+
+# Home static IP for homeip. Host-guarded: homeip refuses to run on any other computer,
+# because this profile is shared between machines. Leave Host empty to disable homeip.
+$global:PSP_HomeNet = @{ Host = ''; IP = '192.0.2.20'; Prefix = 24; Gateway = '192.0.2.1'; DNS = @('192.0.2.9', '1.1.1.1') }
 
 # Repos pushscripts can target: name = @{ Path = '...'; Public = $true|$false }.
 # One repo: pushscripts uses it. Several: pushscripts asks which (or use -Repo <name>).
@@ -357,6 +362,11 @@ Set-Alias doras     Open-Doras
 Set-Alias dorasoff  Close-Doras
 Set-Alias unblock   Unblock-Download
 Set-Alias reload    Update-Profile
+Set-Alias profdir   Open-ProfileFolder
+Set-Alias fieldip   Set-FieldIP
+Set-Alias dhcpip    Set-DhcpIP
+Set-Alias homeip    Set-HomeIP
+Set-Alias ipgui     Open-IPv4Settings
 #endregion
 
 #region FUNCTIONS
@@ -546,7 +556,7 @@ function Edit-Profile {
         Opens the shared profile file in the best available editor.
     .DESCRIPTION
         ISE opens it in a new tab; otherwise VS Code if 'code' is on PATH, then
-        Notepad. Creates the file (and folder) first if it doesn't exist.
+        the ISE, then Notepad. Creates the file (and folder) first if it doesn't exist.
     .EXAMPLE
         editprofile
     .NOTES
@@ -557,8 +567,10 @@ function Edit-Profile {
 
     $target = $global:PSP_Path
     if (-not (Test-Path -LiteralPath $target)) { New-Item -ItemType File -Path $target -Force | Out-Null }
+    $ise = Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell_ise.exe'
     if     ($global:PSP_IsISE)                              { psEdit $target }
     elseif (Get-Command code -ErrorAction SilentlyContinue) { code $target }
+    elseif (Test-Path -LiteralPath $ise)                    { & $ise $target }
     else                                                    { notepad $target }
 }
 
@@ -1878,6 +1890,152 @@ function Unblock-Download {
             [pscustomobject]@{ Result = if ($left) { 'BLOCKED' } else { 'Unblocked' }; File = $_.FullName }
         }
     }
+}
+
+function Get-WiredAdapter {
+    <#
+    .SYNOPSIS
+        First physical, enabled Ethernet adapter.
+    .EXAMPLE
+        Get-WiredAdapter
+    #>
+    [CmdletBinding()]
+    param()
+    Get-NetAdapter -Physical | Where-Object { $_.MediaType -eq '802.3' -and $_.Status -ne 'Disabled' } | Select-Object -First 1
+}
+
+function Set-FieldIP {
+    <#
+    .SYNOPSIS
+        Static IPv4 on the wired adapter for a vendor or site network.
+    .DESCRIPTION
+        Turns off DHCP on the adapter, clears its IPv4 addresses and default route,
+        then applies the address, gateway and DNS given. Undo with dhcpip or homeip.
+    .PARAMETER IP
+        Address to assign.
+    .PARAMETER Prefix
+        Subnet prefix length. Default 24 (255.255.255.0).
+    .PARAMETER Gateway
+        Default gateway. Leave it off for an isolated device network.
+    .PARAMETER DNS
+        One or more DNS servers.
+    .PARAMETER Adapter
+        Adapter name. Default: first enabled wired adapter.
+    .EXAMPLE
+        fieldip 192.0.2.50 -Gateway 192.0.2.1 -DNS 192.0.2.1
+    .EXAMPLE
+        fieldip 198.51.100.50
+        No gateway: straight to a device (switch, printer, NVR) on its default subnet.
+    .NOTES
+        Needs elevation. Run 'snap before' first so the site's original config is on record.
+        Alias: fieldip
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Mandatory, Position = 0)][string]$IP,
+        [ValidateRange(1, 32)][int]$Prefix = 24,
+        [string]$Gateway,
+        [string[]]$DNS,
+        [string]$Adapter = (Get-WiredAdapter).Name
+    )
+    if (-not $global:PSP_IsAdmin) { Write-Warning 'Needs elevation: run Start-AsAdmin first.'; return }
+    if (-not $Adapter) { Write-Warning 'No enabled wired adapter found. Use -Adapter.'; return }
+    if (-not $PSCmdlet.ShouldProcess($Adapter, "Set static $IP/$Prefix")) { return }
+
+    Set-NetIPInterface -InterfaceAlias $Adapter -AddressFamily IPv4 -Dhcp Disabled
+    Remove-NetRoute -InterfaceAlias $Adapter -DestinationPrefix 0.0.0.0/0 -Confirm:$false -ErrorAction SilentlyContinue
+    Get-NetIPAddress -InterfaceAlias $Adapter -AddressFamily IPv4 -ErrorAction SilentlyContinue | Remove-NetIPAddress -Confirm:$false
+    $p = @{ InterfaceAlias = $Adapter; IPAddress = $IP; PrefixLength = $Prefix }
+    if ($Gateway) { $p.DefaultGateway = $Gateway }
+    New-NetIPAddress @p | Out-Null
+    if ($DNS) { Set-DnsClientServerAddress -InterfaceAlias $Adapter -ServerAddresses $DNS }
+    else      { Set-DnsClientServerAddress -InterfaceAlias $Adapter -ResetServerAddresses }
+    Get-NetIPConfiguration -InterfaceAlias $Adapter
+}
+
+function Set-HomeIP {
+    <#
+    .SYNOPSIS
+        Puts this machine on its home static IP from $global:PSP_HomeNet.
+    .DESCRIPTION
+        Applies PSP_HomeNet (CONFIG region) through Set-FieldIP. Refuses to run on
+        any computer other than PSP_HomeNet.Host, because this profile is shared.
+    .EXAMPLE
+        homeip
+    .EXAMPLE
+        homeip -WhatIf
+    .NOTES
+        Needs elevation. Alias: homeip
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param([string]$Adapter = (Get-WiredAdapter).Name)
+    $n = $global:PSP_HomeNet
+    if (-not $n.Host) { Write-Warning 'homeip is off: set PSP_HomeNet.Host in the CONFIG region.'; return }
+    if ($env:COMPUTERNAME -ne $n.Host) { Write-Warning "homeip is for $($n.Host) only (this is $env:COMPUTERNAME)."; return }
+    if ($PSCmdlet.ShouldProcess($Adapter, "Apply home static $($n.IP)/$($n.Prefix)")) {
+        Set-FieldIP -IP $n.IP -Prefix $n.Prefix -Gateway $n.Gateway -DNS $n.DNS -Adapter $Adapter -Confirm:$false
+    }
+}
+
+function Set-DhcpIP {
+    <#
+    .SYNOPSIS
+        Wired adapter back to DHCP with automatic DNS (any network).
+    .EXAMPLE
+        dhcpip
+    .NOTES
+        Needs elevation. Restarts the adapter (brief link drop). Alias: dhcpip
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param([string]$Adapter = (Get-WiredAdapter).Name)
+    if (-not $global:PSP_IsAdmin) { Write-Warning 'Needs elevation: run Start-AsAdmin first.'; return }
+    if (-not $Adapter) { Write-Warning 'No enabled wired adapter found. Use -Adapter.'; return }
+    if (-not $PSCmdlet.ShouldProcess($Adapter, 'Switch to DHCP')) { return }
+
+    Remove-NetRoute -InterfaceAlias $Adapter -DestinationPrefix 0.0.0.0/0 -Confirm:$false -ErrorAction SilentlyContinue
+    Get-NetIPAddress -InterfaceAlias $Adapter -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object PrefixOrigin -eq Manual | Remove-NetIPAddress -Confirm:$false
+    Set-NetIPInterface -InterfaceAlias $Adapter -AddressFamily IPv4 -Dhcp Enabled
+    Set-DnsClientServerAddress -InterfaceAlias $Adapter -ResetServerAddresses
+    Restart-NetAdapter -Name $Adapter
+    Start-Sleep -Seconds 5
+    Get-NetIPConfiguration -InterfaceAlias $Adapter
+}
+
+function Open-IPv4Settings {
+    <#
+    .SYNOPSIS
+        Opens Network Connections (adapter > Properties > IPv4) for manual edits.
+    .EXAMPLE
+        ipgui
+    .NOTES
+        Alias: ipgui
+    #>
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseSingularNouns', '', Justification = 'Named after the Windows dialog')]
+    [CmdletBinding()]
+    param()
+    control.exe ncpa.cpl
+}
+
+function Open-ProfileFolder {
+    <#
+    .SYNOPSIS
+        Opens Explorer with the shared profile file selected.
+    .EXAMPLE
+        profdir
+    .NOTES
+        Alias: profdir
+    #>
+    [CmdletBinding()]
+    param()
+    explorer.exe "/select,$global:PSP_Path"
+}
+
+function home {
+    <#
+    .SYNOPSIS
+        Changes to the home folder.
+    #>
+    Set-Location ~
 }
 
 #endregion
