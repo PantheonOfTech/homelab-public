@@ -1,6 +1,24 @@
 # Changelog
 Sanitized mirror of the private engineering log. Newest first. Addressing uses RFC5737 doc ranges; hosts are role placeholders.
 
+## 2026-12-24
+- README refreshed: current topology (OpenWrt VM as the edge, rebuilt NAS, automation node), SIEM coverage stated as it actually is, and new problems-worked-through rows.
+- Docs published (`docs/`): five SOPs written fresh for publishing (change control, Wazuh agent enrollment, Wazuh rule tuning, suspected-compromise first response, WAN outage triage) and two blameless postmortems (2026-11-30 WAN outage, 2026-12-24 SSH key rotation).
+- Uraich published: one command patches the workstation (winget + Windows Update, drivers excluded, no auto-reboot), then runs a non-interactive apt/dnf update on every Linux host over SSH in parallel with a per-host log and a summary table. Wazuh packages held so agents never outrun the manager; reboots reported, never performed. `-Deploy` installs a sudoers rule scoped to the one script, checked with `visudo -c` first. Roster parser covered by Pester.
+- Profile v7: `fieldip` / `dhcpip` / `homeip` / `ipgui` for switching the wired adapter between site networks, DHCP and a host-guarded home static; `profdir`; `home`; `editprofile` falls back to the ISE when VS Code isn't installed.
+- CI: ShellCheck job (release binary pinned by version and SHA-256) over the shell scripts and git hooks; `.gitattributes` keeps shell scripts and hooks LF on Windows checkouts.
+- Workstation GitHub SSH key rotated after a credential exposure in principle (passphrase hint, key file never left the machine): new ed25519 key held in the Windows OpenSSH agent, passphrase in the password manager, old key revoked on GitHub and deleted. Git routed through Windows OpenSSH (`core.sshCommand`).
+- Account key scope reduced: two other account-wide SSH keys (SOC node, never used; field laptop) removed, leaving one workstation key as the only account key. SOC node moves to per-repo deploy keys; field laptop gets its own repo with a read-only deploy key.
+- Loose credential files on the workstation (key exports and a config backup) moved into a BitLocker XTS-AES-256 virtual disk that stays unmounted when not in use; offline backups round-trip hash-verified before the originals were deleted.
+- Access review of the old credential folder from Windows logs (session source, logon events, recent items, PowerShell transcripts): all activity traced to the owner.
+- Lesson logged: the rotation was planned on 10-30 but sat undone for six weeks because it never went on the task tracker.
+
+## 2026-12-14
+- Private repo: SOP library (32 SOPs + template), lab update script and a WAN outage incident write-up committed; gitleaks run on the new commits before push (clean).
+
+## 2026-11-22
+- CI: `actions/setup-python` bumped to 7.1.0 via Dependabot (weekly SHA-pin updates).
+
 ## 2026-10-12
 - CI added (`.github/workflows/ci.yml`): leak guard over every tracked file, gitleaks over full history on push, ruff + pytest, PSScriptAnalyzer + Pester on a Windows runner. Actions SHA-pinned, read-only token, no persisted checkout credentials, Dependabot for pin updates.
 - Leak guard moved into the repo (`.githooks/`) so it is versioned and reviewable; real host names moved to an untracked local deny list. CGNAT (Tailscale) range and private key blocks added.
