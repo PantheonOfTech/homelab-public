@@ -65,6 +65,7 @@ if [[ "$mode" == "--all" ]]; then
   while IFS= read -r f; do
     [[ "$f" =~ $bad_name ]] && report "$f" "file type is never published"
     grep -Iq . "$f" 2>/dev/null || continue          # skip binary and empty files
+    # shellcheck disable=SC2094  # the first "$f" is only a label for the report; nothing writes to the file
     scan "$f" < "$f"
   done < <(git ls-files)
 else

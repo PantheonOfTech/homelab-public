@@ -1,0 +1,4 @@
+# Line endings. Shell scripts and the git hooks must stay LF even on a Windows
+# checkout with core.autocrlf=true, or bash fails on the trailing \r.
+*.sh          text eol=lf
+.githooks/*   text eol=lf

@@ -4,6 +4,7 @@
 #   gitleaks     generic secret scan over the full git history (push only)
 #   python       ruff lint + pytest for Code/Python
 #   powershell   PSScriptAnalyzer + Pester for Code/PowerShell, on Windows
+#   shell        ShellCheck for Code/Bash and the git hooks
 #
 # Hardening notes:
 #   - Third-party actions are pinned to a full commit SHA, not a tag. A tag can be
@@ -12,7 +13,8 @@
 #   - The workflow token is read-only (permissions below), and checkout does not
 #     leave credentials in .git/config (persist-credentials: false).
 #   - Tool versions installed with pip / Install-Module are pinned so a new rule
-#     release can't turn the build red without a commit here.
+#     release can't turn the build red without a commit here. ShellCheck is a
+#     release binary pinned by version and SHA-256, checked before it runs.
 
 name: CI
 
@@ -100,3 +102,24 @@ jobs:
           $cfg.Run.Exit = $true              # non-zero exit code when any test fails
           $cfg.Output.Verbosity = 'Detailed'
           Invoke-Pester -Configuration $cfg
+
+  shell:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SHELLCHECK_VERSION: v0.12.0
+      SHELLCHECK_SHA256: 28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned ShellCheck (checksum verified)
+        run: |
+          curl -fsSL -o shellcheck.tar.xz "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/shellcheck-${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
+          echo "${SHELLCHECK_SHA256}  shellcheck.tar.xz" | sha256sum -c -
+          tar -xJf shellcheck.tar.xz
+          echo "$PWD/shellcheck-${SHELLCHECK_VERSION}" >> "$GITHUB_PATH"
+      - name: ShellCheck
+        run: |
+          shellcheck --version
+          git ls-files -z '*.sh' .githooks/pre-commit | xargs -0 shellcheck
